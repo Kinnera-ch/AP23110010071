@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Frontend Notification App</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 32rem; margin: 2rem auto; padding: 0 1rem; }
+        input { width: 100%; max-width: 22rem; padding: 0.5rem; margin: 0.35rem 0; box-sizing: border-box; }
+        .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0 1rem; }
+        button { padding: 0.5rem 1rem; cursor: pointer; }
+        ul { padding-left: 1.25rem; }
+        .hint { font-size: 0.8rem; color: #555; margin-top: 1.5rem; line-height: 1.4; }
+        code { font-size: 0.85em; }
+        .token-row { margin-bottom: 1rem; padding: 0.75rem; border: 1px solid #ccc; border-radius: 6px; background: #fafafa; }
+        .token-row h3 { margin: 0 0 0.5rem; font-size: 1rem; }
+        .token-row label { display: block; font-weight: 600; margin-top: 0.35rem; font-size: 0.9rem; }
+        .token-hint { margin-top: 0.75rem; margin-bottom: 0; }
+        .auth-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+        .status-ok { color: #0a0; font-size: 0.85rem; margin-top: 0.5rem; }
+    </style>
+</head>
+<body>
+
+<h2>Send Notification</h2>
+
+<div class="token-row">
+    <h3>Evaluation: get logging JWT (required once per browser)</h3>
+    <p class="hint token-hint">The <strong>access code</strong> is only for <code>/register</code> and <code>/auth</code>. Logging uses <code>Authorization: Bearer &lt;access_token&gt;</code> from the <strong>auth</strong> response — not the raw code. That is why <strong>401</strong> appeared when the code was used as Bearer.</p>
+    <label for="reg-email">College email</label>
+    <input id="reg-email" type="email" autocomplete="email" placeholder="your_college_email">
+    <label for="reg-name">Name</label>
+    <input id="reg-name" type="text" autocomplete="name" placeholder="your_name">
+    <label for="reg-mobile">Mobile</label>
+    <input id="reg-mobile" type="text" autocomplete="tel" placeholder="your_number">
+    <label for="reg-github">GitHub username</label>
+    <input id="reg-github" type="text" autocomplete="username" placeholder="e.g. Kinnera-ch (not the full github.com URL)">
+    <label for="reg-roll">Roll number</label>
+    <input id="reg-roll" type="text" placeholder="AP23110010071" value="AP23110010071">
+    <label for="reg-access">Access code (from email)</label>
+    <input id="reg-access" type="text" placeholder="QkbpxH" value="QkbpxH">
+    <div class="auth-actions">
+        <button type="button" onclick="registerAndFetchJwt()">Register &amp; get logging token</button>
+        <button type="button" onclick="authOnlyFetchJwt()">Auth only (already registered)</button>
+    </div>
+    <p id="jwt-status" class="status-ok" hidden>JWT loaded — logging should return HTTP 200 or 201.</p>
+</div>
+
+<input id="msg" type="text" placeholder="Enter message" aria-label="Notification message">
+<div class="actions">
+    <button type="button" onclick="send()">Send</button>
+    <button type="button" onclick="clearMessages()">Clear messages</button>
+</div>
+
+<h3>Messages</h3>
+<ul id="list"></ul>
+
+<p class="hint">Working URL example: <code>http://127.0.0.1:8765/notification_app_fe/index.html</code> (see <code>README.md</code>). Open DevTools on <strong>this</strong> tab. Network → <code>logs</code> → <strong>200</strong> or <strong>201</strong> after JWT is set.</p>
+
+<script src="../logging_middleware/logger.js"></script>
+<script>
+var API_BASE = "http://20.207.122.201/evaluation-service";
+
+var TOKEN = (function () {
+    return (sessionStorage.getItem("eval_jwt_token") || "").trim();
+})();
+
+function readProfile() {
+    var access = document.getElementById("reg-access");
+    return {
+        email: document.getElementById("reg-email").value.trim(),
+        name: document.getElementById("reg-name").value.trim(),
+        mobileNo: document.getElementById("reg-mobile").value.trim(),
+        githubUsername: document.getElementById("reg-github").value.trim(),
+        rollNo: document.getElementById("reg-roll").value.trim(),
+        accessCode: access && access.value.trim() ? access.value.trim() : "QkbpxH"
+    };
+}
+
+function persistProfile(p) {
+    sessionStorage.setItem("eval_profile", JSON.stringify(p));
+}
+
+function loadProfileFields() {
+    var raw = sessionStorage.getItem("eval_profile");
+    if (!raw) return;
+    try {
+        var p = JSON.parse(raw);
+        if (p.email) document.getElementById("reg-email").value = p.email;
+        if (p.name) document.getElementById("reg-name").value = p.name;
+        if (p.mobileNo) document.getElementById("reg-mobile").value = p.mobileNo;
+        if (p.githubUsername) document.getElementById("reg-github").value = p.githubUsername;
+        if (p.rollNo) document.getElementById("reg-roll").value = p.rollNo;
+        if (p.accessCode) document.getElementById("reg-access").value = p.accessCode;
+    } catch (_) {}
+}
+
+async function registerAndFetchJwt() {
+    var p = readProfile();
+    if (!p.email || !p.name || !p.rollNo || !p.mobileNo || !p.githubUsername) {
+        alert("Fill email, name, mobile, GitHub username, and roll number.");
+        return;
+    }
+    persistProfile(p);
+
+    var clientID = sessionStorage.getItem("eval_client_id");
+    var clientSecret = sessionStorage.getItem("eval_client_secret");
+
+    try {
+        if (!clientID || !clientSecret) {
+            var regRes = await fetch(API_BASE + "/register", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    email: p.email,
+                    name: p.name,
+                    mobileNo: p.mobileNo,
+                    githubUsername: p.githubUsername,
+                    rollNo: p.rollNo,
+                    accessCode: p.accessCode
+                })
+            });
+            var regText = await regRes.text();
+            if (!regRes.ok) {
+                alert("Register HTTP " + regRes.status + ":\n" + regText.slice(0, 400));
+                return;
+            }
+            var regJson = JSON.parse(regText);
+            clientID = regJson.clientID;
+            clientSecret = regJson.clientSecret;
+            if (!clientID || !clientSecret) {
+                alert("Register response missing clientID or clientSecret.");
+                return;
+            }
+            sessionStorage.setItem("eval_client_id", clientID);
+            sessionStorage.setItem("eval_client_secret", clientSecret);
+        }
+
+        await doAuth(p, clientID, clientSecret);
+    } catch (e) {
+        alert("Register/auth error: " + (e.message || String(e)));
+    }
+}
+
+async function authOnlyFetchJwt() {
+    var p = readProfile();
+    if (!p.email || !p.name || !p.rollNo) {
+        alert("Fill at least email, name, and roll number.");
+        return;
+    }
+    persistProfile(p);
+    var clientID = sessionStorage.getItem("eval_client_id");
+    var clientSecret = sessionStorage.getItem("eval_client_secret");
+    if (!clientID || !clientSecret) {
+        alert("No saved clientID/clientSecret. Run Register first, or clear site data and register again.");
+        return;
+    }
+    try {
+        await doAuth(p, clientID, clientSecret);
+    } catch (e) {
+        alert("Auth error: " + (e.message || String(e)));
+    }
+}
+
+async function doAuth(p, clientID, clientSecret) {
+    var authRes = await fetch(API_BASE + "/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            email: p.email,
+            name: p.name,
+            rollNo: p.rollNo,
+            accessCode: p.accessCode,
+            clientID: clientID,
+            clientSecret: clientSecret
+        })
+    });
+    var authText = await authRes.text();
+    if (!authRes.ok) {
+        alert("Auth HTTP " + authRes.status + ":\n" + authText.slice(0, 400));
+        return;
+    }
+    var authJson = JSON.parse(authText);
+    var jwt = authJson.access_token;
+    if (!jwt) {
+        alert("Auth response missing access_token.");
+        return;
+    }
+    sessionStorage.setItem("eval_jwt_token", jwt.trim());
+    alert("Logging JWT saved. Reloading.");
+    location.reload();
+}
+
+function requireJwt() {
+    if (TOKEN) return true;
+    alert("Get a logging token first: fill the form and click Register & get logging token (or Auth only if already registered).");
+    return false;
+}
+
+// FIRST FUNCTION RULE — log only when JWT exists (Bearer must be access_token from /auth)
+if (TOKEN) {
+    Log("frontend", "info", "component", "App started", TOKEN);
+} else {
+    console.warn("No JWT yet — complete Register + Auth; access code alone is not the Bearer token.");
+}
+
+window.onload = async () => {
+    loadProfileFields();
+    if (TOKEN) {
+        var st = document.getElementById("jwt-status");
+        if (st) st.hidden = false;
+        await Log("frontend", "info", "page", "Page loaded - notification shell ready", TOKEN);
+        await Log("frontend", "debug", "style", "Layout uses default stylesheet (system-ui, centered column)", TOKEN);
+        await Log("frontend", "debug", "state", "Initial message list empty; awaiting input", TOKEN);
+        await Log("frontend", "fatal", "page", "Sample fatal-level lifecycle marker (ASCII only)", TOKEN);
+    }
+};
+
+async function send() {
+    if (!requireJwt()) return;
+    await Log("frontend", "debug", "hook", "send() handler entered", TOKEN);
+
+    const input = document.getElementById("msg");
+    const list = document.getElementById("list");
+    if (!input || !list) {
+        await Log("frontend", "error", "component", "DOM error: #msg or #list missing", TOKEN);
+        return;
+    }
+
+    await Log("frontend", "debug", "component", "Before action: capture draft from input field", TOKEN);
+    const msg = input.value.trim();
+    await Log("frontend", "debug", "state", "Before validation: trimmed length=" + String(msg.length), TOKEN);
+
+    if (!msg) {
+        await Log("frontend", "error", "component", "Validation error: cannot send empty message", TOKEN);
+        alert("Enter message");
+        return;
+    }
+
+    await Log("frontend", "info", "component", "Validation OK - dispatching notification", TOKEN);
+
+    await Log("frontend", "info", "api", "Simulated request: POST notification payload", TOKEN);
+    await new Promise(function (resolve) { setTimeout(resolve, 80); });
+    await Log("frontend", "info", "api", "Simulated response: accepted by notification pipeline", TOKEN);
+
+    const li = document.createElement("li");
+    li.textContent = msg;
+    list.appendChild(li);
+
+    await Log("frontend", "debug", "state", "After action: list now has " + list.children.length + " item(s)", TOKEN);
+    await Log("frontend", "info", "component", "Success: message rendered in feed", TOKEN);
+
+    input.value = "";
+    await Log("frontend", "debug", "state", "After action: composer reset", TOKEN);
+}
+
+async function clearMessages() {
+    if (!requireJwt()) return;
+    await Log("frontend", "debug", "hook", "clearMessages() handler entered", TOKEN);
+
+    const list = document.getElementById("list");
+    if (!list) {
+        await Log("frontend", "error", "component", "DOM error: #list missing", TOKEN);
+        return;
+    }
+
+    await Log("frontend", "debug", "component", "Before action: clear control activated", TOKEN);
+
+    const n = list.children.length;
+    if (n === 0) {
+        await Log("frontend", "warn", "state", "Clear ignored: feed already empty", TOKEN);
+        return;
+    }
+
+    await Log("frontend", "info", "state", "Before action: removing " + n + " message(s)", TOKEN);
+    list.replaceChildren();
+    await Log("frontend", "info", "component", "Success: feed cleared", TOKEN);
+    await Log("frontend", "debug", "state", "After action: message list length 0", TOKEN);
+}
+</script>
+
+</body>
+</html>
